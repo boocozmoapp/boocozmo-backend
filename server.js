@@ -7,13 +7,19 @@ const bcrypt = require("bcrypt");
 const geolib = require("geolib");
 
 const app = express();
+
+// Enable CORS for all REST endpoints
+app.use(cors({ origin: "*" })); // allow all origins for now
+app.use(express.json()); // parse JSON bodies
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: "*", // Adjust for production
+    origin: "*", // allow all origins for Socket.IO
     methods: ["GET", "POST"],
   },
 });
+
 
 const PORT = 3000;
 
@@ -31,6 +37,33 @@ const db = knex({
 });
 
 // -------------------- TABLES / MIGRATIONS --------------------
+
+
+// Add this route after the existing /login route
+app.post("/validate-session", async (req, res) => {
+  const { email } = req.body;
+
+  if (!email) {
+    return res.status(400).json({ error: "Email is required." });
+  }
+
+  try {
+    // Check if the user exists in the database
+    const user = await db("users").where({ email }).first();
+
+    if (!user) {
+      return res.status(401).json({ valid: false, error: "User not found." });
+    }
+
+    // If the user exists in the database, consider the session valid
+    // This approach assumes that as long as the user account exists,
+    // the stored user data in the frontend is valid
+    res.status(200).json({ valid: true });
+  } catch (err) {
+    console.error("Error validating session:", err);
+    res.status(500).json({ error: "Failed to validate session." });
+  }
+});
 
 // Users table
 db.schema.hasTable("users").then((exists) => {
@@ -432,61 +465,60 @@ app.get("/saved-offers", async (req, res) => {
   }
 });
 
-app.delete("/delete-offer/:id", async (req, res) => {
+// PATCH /offers/:id
+app.patch("/offers/:id", async (req, res) => {
   const { id } = req.params;
-  try {
-    const offer = await db("offers").where({ id }).first();
-    if (!offer) return res.status(404).json({ error: "Offer not found." });
-    await db("offers").where({ id }).del();
-    res.status(200).json({ message: "Offer deleted successfully." });
-  } catch (err) {
-    console.error("Failed to delete offer:", err);
-    res.status(500).json({ error: "Failed to delete offer." });
-  }
-});
+  const { bookTitle, price, condition, email } = req.body;
 
-app.put("/edit-offer/:id", async (req, res) => {
-  const { id } = req.params;
-  const {
-    type,
-    bookTitle,
-    exchangeBook,
-    price,
-    latitude,
-    longitude,
-    imageUrl,
-    condition,
-    ownerEmail,
-  } = req.body;
+  if (!email) return res.status(400).json({ error: "Email required" });
 
   try {
+    // 1. Check ownership
     const offer = await db("offers").where({ id }).first();
-    if (!offer) return res.status(404).json({ error: "Offer not found." });
-    if (ownerEmail && ownerEmail !== offer.ownerEmail)
-      return res.status(403).json({ error: "Not authorized." });
+    if (!offer) return res.status(404).json({ error: "Offer not found" });
+    if (offer.ownerEmail !== email) {
+      return res.status(403).json({ error: "Not authorized" });
+    }
 
-    const updatedOffer = {
-      type: type ?? offer.type,
+    // 2. Update
+    const updated = {
       bookTitle: bookTitle ?? offer.bookTitle,
-      exchangeBook: exchangeBook ?? offer.exchangeBook,
-      price: price ?? offer.price,
-      latitude: latitude ?? offer.latitude,
-      longitude: longitude ?? offer.latitude,
-      imageUrl: imageUrl ?? offer.imageUrl,
+      price: price !== undefined ? price : offer.price,
       condition: condition ?? offer.condition,
-      ownerEmail: offer.ownerEmail,
-      state: offer.state,
     };
 
-    await db("offers").where({ id }).update(updatedOffer);
+    await db("offers").where({ id }).update(updated);
+
+    // 3. Return fresh data
     const newOffer = await db("offers").where({ id }).first();
     res.status(200).json(newOffer);
   } catch (err) {
-    console.error("Failed to update offer:", err);
-    res.status(500).json({ error: "Failed to update offer." });
+    console.error("Update failed:", err);
+    res.status(500).json({ error: "Failed to update offer" });
   }
 });
 
+// DELETE /my-offers/:id
+app.delete("/my-offers/:id", async (req, res) => {
+  const { id } = req.params;
+  const { email } = req.body;
+
+  if (!email) return res.status(400).json({ error: "Email required" });
+
+  try {
+    const offer = await db("offers").where({ id }).first();
+    if (!offer) return res.status(404).json({ error: "Offer not found" });
+    if (offer.ownerEmail !== email) {
+      return res.status(403).json({ error: "Not authorized" });
+    }
+
+    await db("offers").where({ id }).del();
+    res.status(200).json({ success: true });
+  } catch (err) {
+    console.error("Delete failed:", err);
+    res.status(500).json({ error: "Failed to delete offer" });
+  }
+});
 // -------------------- STORES --------------------
 
 app.post("/create-store", async (req, res) => {
